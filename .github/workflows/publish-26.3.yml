@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish-26.3]')
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[publish-26.3]') || contains(github.event.head_commit.message, '[retry-26.3-cf]'))
     name: Publish ${{ matrix.mc }} / ${{ matrix.loader }}
     runs-on: ubuntu-latest
     strategy:
@@ -22,7 +22,7 @@ jobs:
       max-parallel: 3
       matrix:
         mc: ['26.3']
-        loader: [neoforge, fabric, datapack]
+        loader: ${{ fromJSON(contains(github.event.head_commit.message, '[retry-26.3-cf]') && '["neoforge","datapack"]' || '["neoforge","fabric","datapack"]') }}
     env:
       MC: ${{ matrix.mc }}
       LOADER: ${{ matrix.loader }}
@@ -80,6 +80,7 @@ jobs:
           path: release/*
           if-no-files-found: error
       - name: Publish to Modrinth
+        if: ${{ !contains(github.event.head_commit.message, '[retry-26.3-cf]') }}
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
         shell: bash
@@ -131,30 +132,41 @@ jobs:
             echo "::error::CURSEFORGE_TOKEN repository secret is missing"
             exit 1
           fi
+          api=https://minecraft.curseforge.com/api
           if [[ "$LOADER" == datapack ]]; then
             project=1243562
-            versions="$(jq -cn --arg mc "$MC" '[$mc]')"
+            names=("$MC")
           else
             project=1229066
             if [[ "$LOADER" == fabric ]]; then loader=Fabric; else loader=NeoForge; fi
-            versions="$(jq -cn --arg mc "$MC" --arg loader "$loader" '[$mc,$loader,"Client","Server"]')"
+            names=("$MC" "$loader" Client Server)
           fi
-          relations='{"projects":[]}'
-          if [[ "$LOADER" == fabric ]]; then
-            relations='{"projects":[{"slug":"fabric-api","type":"requiredDependency"}]}'
-          fi
-          jq -n --arg display "$(basename "$FILE")" --argjson versions "$versions" --argjson relations "$relations" '{
+          curl --fail-with-body --silent --show-error --retry 3 \
+            -H "X-Api-Token: $CURSEFORGE_TOKEN" "$api/game/versions" > curseforge-versions.json
+          ids=()
+          for name in "${names[@]}"; do
+            id="$(jq -er --arg name "$name" '[.[] | select(.name == $name) | .id] | unique | if length == 1 then .[0] else error("Missing or ambiguous CurseForge game version: " + $name + " " + tostring) end' curseforge-versions.json)"
+            ids+=("$id")
+          done
+          versions="$(printf '%s\n' "${ids[@]}" | jq -s 'map(tonumber)')"
+          jq -n --arg display "$(basename "$FILE")" --argjson versions "$versions" --arg loader "$LOADER" '{
             displayName: $display,
             changelog: "",
             changelogType: "markdown",
-            gameVersionNames: $versions,
-            releaseType: "release",
-            relations: $relations
-          }' > curseforge-metadata.json
-          response="$(curl --fail-with-body --silent --show-error \
+            gameVersions: $versions,
+            releaseType: "release"
+          } + if $loader == "fabric" then {relations: {projects: [{slug: "fabric-api", type: "requiredDependency"}]}} else {} end' > curseforge-metadata.json
+          cat curseforge-metadata.json
+          status="$(curl --silent --show-error \
+            -o curseforge-response.json -w '%{http_code}' \
             -H "X-Api-Token: $CURSEFORGE_TOKEN" \
             --form-string "metadata=$(cat curseforge-metadata.json)" \
             -F "file=@$FILE" \
-            "https://minecraft.curseforge.com/api/projects/$project/upload-file")"
-          jq -e '.id | numbers' <<< "$response"
-          echo "CurseForge project $project: file $(jq -r '.id' <<< "$response")"
+            "$api/projects/$project/upload-file")"
+          cat curseforge-response.json
+          if [[ "$status" != 2* ]]; then
+            echo "::error::CurseForge project $project returned HTTP $status"
+            exit 1
+          fi
+          jq -e '.id | numbers' curseforge-response.json
+          echo "CurseForge project $project: file $(jq -r '.id' curseforge-response.json)"
