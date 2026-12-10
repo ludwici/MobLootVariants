@@ -1,0 +1,185 @@
+name: Publish 26.4 to Modrinth and CurseForge
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moblootvariants-publish-26-4
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[publish-26.4]') || contains(github.event.head_commit.message, '[retry-26.4-cf]'))
+    name: Publish ${{ matrix.mc }} / ${{ matrix.loader }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        mc: ['26.4']
+        loader: ${{ fromJSON(contains(github.event.head_commit.message, '[retry-26.4-cf]') && '["neoforge","datapack"]' || '["neoforge","fabric","datapack"]') }}
+    env:
+      MC: ${{ matrix.mc }}
+      LOADER: ${{ matrix.loader }}
+      PROJECT_ID: eeZxSke1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ format('{0}-{1}', matrix.mc, matrix.loader == 'neoforge' && 'neo' || matrix.loader) }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.loader != 'datapack'
+        with:
+          distribution: temurin
+          java-version: ${{ startsWith(matrix.mc, '26.') && '25' || '21' }}
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.loader != 'datapack'
+      - name: Build release JAR
+        if: matrix.loader != 'datapack'
+        run: |
+          chmod +x gradlew
+          ./gradlew clean build --no-daemon --stacktrace
+      - name: Prepare release file
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          if [[ "$LOADER" == datapack ]]; then
+            version=1.0.0
+            file="release/moblootvariants-datapack-$MC-$version.zip"
+            test -f pack.mcmeta
+            test -d data
+            jq -e '.pack | has("min_format") and has("max_format")' pack.mcmeta
+            paths=(pack.mcmeta data)
+            if [[ -f pack.png ]]; then paths+=(pack.png); fi
+            zip -q -r "$file" "${paths[@]}"
+          else
+            version="$(sed -n 's/^mod_version=//p' gradle.properties | tr -d '\r')"
+            test "$(sed -n 's/^minecraft_version=//p' gradle.properties | tr -d '\r')" = "$MC"
+            mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' ! -name '*-dev.jar' ! -name '*-dev-shadow.jar' ! -name '*-javadoc.jar' ! -name '*-shadow.jar')
+            if [[ "${#jars[@]}" != 1 ]]; then
+              printf 'Expected one release JAR, found %s\n' "${#jars[@]}"
+              ls -la build/libs
+              exit 1
+            fi
+            file="release/moblootvariants-$LOADER-$MC-$version.jar"
+            cp "${jars[0]}" "$file"
+          fi
+          test -n "$version"
+          echo "FILE=$file" >> "$GITHUB_ENV"
+          echo "MOD_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moblootvariants-${{ matrix.mc }}-${{ matrix.loader }}
+          path: release/*
+          if-no-files-found: error
+      - name: Publish to Modrinth
+        if: ${{ !contains(github.event.head_commit.message, '[retry-26.4-cf]') }}
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$MODRINTH_TOKEN" ]]; then
+            echo "::error::MODRINTH_TOKEN repository secret is missing"
+            exit 1
+          fi
+          api=https://api.modrinth.com/v2
+          version_number="$MC-$MOD_VERSION"
+          existing="$(curl --fail-with-body --silent --show-error --retry 3 -H 'User-Agent: ludwici/MobLootVariants-CI (github.com/ludwici/MobLootVariants)' "$api/project/$PROJECT_ID/version")"
+          if jq -e --arg mc "$MC" --arg loader "$LOADER" --arg version "$version_number" 'any(.[]; .version_number == $version and (.game_versions | index($mc)) != null and (.loaders | index($loader)) != null)' <<< "$existing" >/dev/null; then
+            echo "Version already published: $version_number ($LOADER)"
+            exit 0
+          fi
+          dependencies='[]'
+          if [[ "$LOADER" == fabric ]]; then
+            dependencies='[{"project_id":"P7dR8mSH","dependency_type":"required"}]'
+          fi
+          jq -n --arg project "$PROJECT_ID" --arg mc "$MC" --arg loader "$LOADER" --arg version "$version_number" --argjson dependencies "$dependencies" '{
+            project_id: $project,
+            name: $version,
+            version_number: $version,
+            changelog: "",
+            dependencies: $dependencies,
+            game_versions: [$mc],
+            version_type: "release",
+            loaders: [$loader],
+            featured: false,
+            file_parts: ["file"],
+            primary_file: "file"
+          }' > release-metadata.json
+          curl --fail-with-body --silent --show-error \
+            -H "Authorization: $MODRINTH_TOKEN" \
+            -H 'User-Agent: ludwici/MobLootVariants-CI (github.com/ludwici/MobLootVariants)' \
+            -F 'data=<release-metadata.json;type=application/json' \
+            -F "file=@$FILE" \
+            "$api/version" | jq '{id, version_number, game_versions, loaders}'
+
+      - name: Publish to CurseForge
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CURSEFORGE_TOKEN" ]]; then
+            echo "::error::CURSEFORGE_TOKEN repository secret is missing"
+            exit 1
+          fi
+          api=https://minecraft.curseforge.com/api
+          if [[ "$LOADER" == datapack ]]; then
+            project=1243562
+            names=("$MC")
+          else
+            project=1229066
+            if [[ "$LOADER" == fabric ]]; then loader=Fabric; else loader=NeoForge; fi
+            names=("$MC" "$loader" Client Server)
+          fi
+          curl --fail-with-body --silent --show-error --retry 3 \
+            -H "X-Api-Token: $CURSEFORGE_TOKEN" "$api/game/versions" > curseforge-versions.json
+          curl --fail-with-body --silent --show-error --retry 3 \
+            -H "X-Api-Token: $CURSEFORGE_TOKEN" "$api/game/version-types" > curseforge-version-types.json
+          ids=()
+          for name in "${names[@]}"; do
+            case "$name" in
+              "$MC") kind=minecraft ;;
+              Fabric|NeoForge) kind=modloader ;;
+              Client|Server) kind=environment ;;
+              *) echo "::error::Unknown version category: $name"; exit 1 ;;
+            esac
+            id="$(jq -er --arg name "$name" --arg kind "$kind" --slurpfile types curseforge-version-types.json '
+              ($types[0] | map(select(if $kind == "minecraft" then (.slug | startswith("minecraft")) else .slug == $kind end) | .id)) as $allowed
+              | [.[] | select((.name | ascii_downcase) == ($name | ascii_downcase)) | select(.gameVersionTypeID as $type | $allowed | index($type)) | .id]
+              | unique | if length == 1 then .[0] else error("Missing or ambiguous CurseForge " + $kind + " version: " + $name + " " + tostring) end
+            ' curseforge-versions.json)"
+            echo "Resolved $kind / $name -> $id"
+            ids+=("$id")
+          done
+          versions="$(printf '%s\n' "${ids[@]}" | jq -s 'map(tonumber)')"
+          jq -n --arg display "$(basename "$FILE")" --argjson versions "$versions" --arg loader "$LOADER" '{
+            displayName: $display,
+            changelog: "",
+            changelogType: "markdown",
+            gameVersions: $versions,
+            releaseType: "release"
+          } + if $loader == "fabric" then {relations: {projects: [{slug: "fabric-api", type: "requiredDependency"}]}} else {} end' > curseforge-metadata.json
+          cat curseforge-metadata.json
+          status="$(curl --silent --show-error \
+            -o curseforge-response.json -w '%{http_code}' \
+            -H "X-Api-Token: $CURSEFORGE_TOKEN" \
+            --form-string "metadata=$(cat curseforge-metadata.json)" \
+            -F "file=@$FILE" \
+            "$api/projects/$project/upload-file")"
+          cat curseforge-response.json
+          if [[ "$status" != 2* ]]; then
+            echo "::error::CurseForge project $project returned HTTP $status"
+            exit 1
+          fi
+          jq -e '.id | numbers' curseforge-response.json
+          echo "CurseForge project $project: file $(jq -r '.id' curseforge-response.json)"
