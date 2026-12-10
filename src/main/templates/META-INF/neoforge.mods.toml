@@ -3,11 +3,13 @@ modLoader="javafml"
 loaderVersion="${loader_version_range}"
 
 license="${mod_license}"
+issueTrackerURL="https://github.com/ludwici/MobLootVariants/issues"
 
 [[mods]]
 modId="${mod_id}"
 version="${mod_version}"
 displayName="${mod_name}"
+displayURL="https://www.curseforge.com/minecraft/mc-mods/mob-loot-variants"
 authors="${mod_authors}"
 description='''${mod_description}'''
 logoFile = "logo.png"
