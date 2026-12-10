@@ -22,10 +22,24 @@ dependencies {
 }
 
 processResources {
-	inputs.property "version", project.version
+	def metadata = [
+			version: project.version.toString(),
+			minecraft_version: project.minecraft_version,
+			loader_version: project.loader_version,
+			fabric_api_version: project.fabric_api_version.split('\\+')[0],
+			java_version: project.java_version,
+			mod_name: project.mod_name,
+			mod_description: project.mod_description,
+			mod_authors: project.mod_authors,
+			mod_license: project.mod_license,
+			mod_url: project.mod_url,
+			mod_sources_url: project.mod_sources_url,
+			mod_issues_url: project.mod_issues_url
+	]
+	inputs.properties metadata
 
 	filesMatching("fabric.mod.json") {
-		expand "version": inputs.properties.version
+		expand metadata
 	}
 }
 
