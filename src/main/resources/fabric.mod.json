@@ -1,0 +1,31 @@
+{
+	"schemaVersion": 1,
+	"id": "moblootvariants",
+	"version": "${version}",
+	"name": "Mob Loot Variants",
+	"description": "This mod changes the loot table of mobs that have variants. Cold and warm variants give different amounts of items.",
+	"authors": [
+		"ludwici"
+	],
+	"contact": {
+	},
+	"license": "MIT",
+	"icon": "logo.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.ludwici.moblootvariants.MobLootVariants"
+		]
+	},
+	"mixins": [
+	],
+	"depends": {
+		"fabricloader": ">=0.16.10",
+		"minecraft": "~1.21.5",
+		"java": ">=21",
+		"fabric-api": "*"
+	},
+	"suggests": {
+		"another-mod": "*"
+	}
+}
