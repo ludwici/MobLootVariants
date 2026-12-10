@@ -1,7 +1,7 @@
-name: Build 26.3 Fabric
+name: Build 26.4 Fabric
 on:
   push:
-    branches: ['26.3-fabric']
+    branches: ['26.4-fabric']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
       - run: chmod +x gradlew && ./gradlew clean build --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: moblootvariants-26.3-fabric
+          name: moblootvariants-26.4-fabric
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
