@@ -1,0 +1,11 @@
+{
+  "type": "moblootvariants:add_vairant_loot",
+  "conditions": [
+    {
+      "condition": "neoforge:loot_table_id",
+      "loot_table_id": "minecraft:entities/cow"
+    }
+  ],
+  "count": 1,
+  "item": "minecraft:coal"
+}
