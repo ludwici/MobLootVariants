@@ -143,9 +143,22 @@ jobs:
           fi
           curl --fail-with-body --silent --show-error --retry 3 \
             -H "X-Api-Token: $CURSEFORGE_TOKEN" "$api/game/versions" > curseforge-versions.json
+          curl --fail-with-body --silent --show-error --retry 3 \
+            -H "X-Api-Token: $CURSEFORGE_TOKEN" "$api/game/version-types" > curseforge-version-types.json
           ids=()
           for name in "${names[@]}"; do
-            id="$(jq -er --arg name "$name" '[.[] | select(.name == $name) | .id] | unique | if length == 1 then .[0] else error("Missing or ambiguous CurseForge game version: " + $name + " " + tostring) end' curseforge-versions.json)"
+            case "$name" in
+              "$MC") kind=minecraft ;;
+              Fabric|NeoForge) kind=modloader ;;
+              Client|Server) kind=environment ;;
+              *) echo "::error::Unknown version category: $name"; exit 1 ;;
+            esac
+            id="$(jq -er --arg name "$name" --arg kind "$kind" --slurpfile types curseforge-version-types.json '
+              ($types[0] | map(select(if $kind == "minecraft" then (.slug | startswith("minecraft")) else .slug == $kind end) | .id)) as $allowed
+              | [.[] | select((.name | ascii_downcase) == ($name | ascii_downcase)) | select(.gameVersionTypeID as $type | $allowed | index($type)) | .id]
+              | unique | if length == 1 then .[0] else error("Missing or ambiguous CurseForge " + $kind + " version: " + $name + " " + tostring) end
+            ' curseforge-versions.json)"
+            echo "Resolved $kind / $name -> $id"
             ids+=("$id")
           done
           versions="$(printf '%s\n' "${ids[@]}" | jq -s 'map(tonumber)')"
